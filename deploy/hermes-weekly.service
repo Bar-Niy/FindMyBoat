@@ -1,0 +1,26 @@
+[Unit]
+Description=Hermes FindMyBoat - Weekly Report
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=hermes
+Group=hermes
+WorkingDirectory=/opt/hermes
+ExecStart=/opt/hermes/.venv/bin/hermes weekly --notify
+Environment=HERMES_DATA_DIR=/opt/hermes/data
+EnvironmentFile=/opt/hermes/.env
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=hermes-weekly
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/hermes/data
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

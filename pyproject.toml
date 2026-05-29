@@ -19,17 +19,27 @@ dependencies = [
     "jinja2>=3.1",
     "openai>=1.10",
     "python-dotenv>=1.0",
+    "python-telegram-bot>=21.0",
 ]
 
 [project.optional-dependencies]
+browser = [
+    "playwright>=1.40",
+]
 dev = [
     "pytest>=7.4",
     "pytest-asyncio>=0.23",
     "ruff>=0.2",
 ]
+all = [
+    "hermes-findmyboat[browser]",
+]
 
 [project.scripts]
 hermes = "hermes.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["hermes*"]
 
 [build-system]
 requires = ["setuptools>=68.0", "wheel"]
