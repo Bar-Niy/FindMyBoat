@@ -1,0 +1,35 @@
+# Hermes FindMyBoat - Docker Compose deployment
+# Usage: docker compose -f deploy/docker-compose.yml up -d
+
+services:
+  # Market scanner - runs every 6 hours via internal scheduler
+  hermes-monitor:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: hermes-monitor
+    command: ["run", "--interval", "6"]
+    env_file: ../.env
+    volumes:
+      - hermes-data:/opt/hermes/data
+      - ../config.yaml:/opt/hermes/config.yaml:ro
+    restart: unless-stopped
+
+  # Telegram bot - always running for interactive commands
+  hermes-telegram:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: hermes-telegram
+    command: ["telegram"]
+    env_file: ../.env
+    volumes:
+      - hermes-data:/opt/hermes/data
+      - ../config.yaml:/opt/hermes/config.yaml:ro
+    restart: unless-stopped
+    depends_on:
+      - hermes-monitor
+
+volumes:
+  hermes-data:
+    driver: local

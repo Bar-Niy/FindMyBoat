@@ -1,0 +1,28 @@
+[Unit]
+Description=Hermes FindMyBoat - Market Scanner (periodic scan every 6h)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=hermes
+Group=hermes
+WorkingDirectory=/opt/hermes
+ExecStart=/opt/hermes/.venv/bin/hermes scan
+Environment=HERMES_DATA_DIR=/opt/hermes/data
+EnvironmentFile=/opt/hermes/.env
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=hermes-scanner
+
+# Security hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/hermes/data
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

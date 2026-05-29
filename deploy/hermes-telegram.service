@@ -1,0 +1,30 @@
+[Unit]
+Description=Hermes FindMyBoat - Telegram Bot (long-running)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hermes
+Group=hermes
+WorkingDirectory=/opt/hermes
+ExecStart=/opt/hermes/.venv/bin/hermes telegram
+Restart=always
+RestartSec=10
+Environment=HERMES_DATA_DIR=/opt/hermes/data
+EnvironmentFile=/opt/hermes/.env
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=hermes-telegram
+
+# Security hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/hermes/data
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

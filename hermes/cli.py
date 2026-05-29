@@ -14,6 +14,7 @@ from rich.panel import Panel
 from hermes.config import HermesConfig, Settings, load_config
 from hermes.enrichment import ListingEnricher
 from hermes.filters import FilterEngine
+from hermes.models import YachtListing
 from hermes.reports import ReportGenerator
 from hermes.scoring import ScoringEngine
 from hermes.storage import ListingStore
@@ -42,7 +43,6 @@ def print_banner():
     ))
 
 
-
 class HermesAgent:
     """Main orchestrator for the Hermes boat-finding agent."""
 
@@ -55,11 +55,19 @@ class HermesAgent:
         self.enricher = ListingEnricher(self.config, self.settings)
         self.reporter = ReportGenerator(self.config)
 
-    def scan(self, sources: list[str] | None = None):
-        """Run a full market scan across all sources."""
-        from hermes.scrapers import Boat24Scraper, MultihullNetScraper, YachtWorldScraper
+    @property
+    def _telegram_enabled(self) -> bool:
+        """Check if Telegram is configured."""
+        return bool(self.settings.telegram_bot_token and self.settings.telegram_chat_id)
 
+    def scan(self, sources: list[str] | None = None, use_browser: bool = False):
+        """Run a full market scan across all sources."""
         console.print("\n[bold]Starting market scan...[/bold]")
+
+        if use_browser:
+            return self._scan_browser(sources)
+
+        from hermes.scrapers import Boat24Scraper, MultihullNetScraper, YachtWorldScraper
 
         all_scrapers = {
             "yachtworld": YachtWorldScraper,
@@ -83,12 +91,12 @@ class HermesAgent:
                     total_found += result.total_found
 
                     for listing in result.listings:
-                        # Enrich from description
                         listing = self.enricher.enrich(listing)
-                        # Store (tracks new vs existing)
                         is_new = self.store.upsert(listing)
                         if is_new:
                             new_count += 1
+                            # Notify on Telegram for high-interest new listings
+                            self._notify_new_listing(listing)
 
                     if result.errors:
                         for err in result.errors:
@@ -104,6 +112,55 @@ class HermesAgent:
             f"{self.store.count()} total tracked"
         )
 
+    def _scan_browser(self, sources: list[str] | None = None):
+        """Scan using Playwright browser automation (bypasses anti-bot)."""
+        try:
+            from hermes.scrapers.browser import BrowserBoat24Scraper, BrowserYachtWorldScraper
+        except ImportError:
+            console.print("[red]Playwright not installed. Run: pip install playwright && playwright install chromium[/red]")
+            return
+
+        all_scrapers = {
+            "yachtworld": BrowserYachtWorldScraper,
+            "boat24": BrowserBoat24Scraper,
+        }
+
+        if sources:
+            scrapers = {k: v for k, v in all_scrapers.items() if k in sources}
+        else:
+            scrapers = all_scrapers
+
+        new_count = 0
+        total_found = 0
+
+        for name, scraper_cls in scrapers.items():
+            console.print(f"  Browser-scraping [cyan]{name}[/cyan]...")
+            try:
+                with scraper_cls(self.config, self.settings) as scraper:
+                    result = scraper.search()
+                    total_found += result.total_found
+
+                    for listing in result.listings:
+                        listing = self.enricher.enrich(listing)
+                        is_new = self.store.upsert(listing)
+                        if is_new:
+                            new_count += 1
+                            self._notify_new_listing(listing)
+
+                    if result.errors:
+                        for err in result.errors:
+                            console.print(f"    [yellow]Warning: {err}[/yellow]")
+
+            except Exception as e:
+                console.print(f"    [red]Error: {e}[/red]")
+
+        self.store.save()
+        console.print(
+            f"\n[green]Browser scan complete:[/green] "
+            f"{total_found} found, {new_count} new, "
+            f"{self.store.count()} total tracked"
+        )
+
     def filter_and_score(self):
         """Apply filters and scoring to all tracked listings."""
         console.print("\n[bold]Filtering and scoring...[/bold]")
@@ -115,31 +172,104 @@ class HermesAgent:
             f"  Filter: {len(passed)} potential / {len(failed)} excluded"
         )
 
-        # Score passed listings
         ranked = self.scoring_engine.rank_listings(passed)
         self.store.save()
 
         console.print(f"  Scored {len(ranked)} listings")
         if ranked:
             top = ranked[0]
+            price_str = f"€{top.price_eur:,.0f}" if top.price_eur else "N/A"
             console.print(
                 f"  Top: [bold]{top.title}[/bold] "
-                f"(Score: {top.overall_score}/100, €{top.price_eur:,.0f})"
+                f"(Score: {top.overall_score}/100, {price_str})"
             )
 
         return ranked
 
-    def report_weekly(self):
+    def analyze_images(self, top_n: int = 20):
+        """Run OpenAI Vision analysis on top listings."""
+        console.print("\n[bold]Running vision analysis...[/bold]")
+
+        if not self.settings.openai_api_key:
+            console.print("[red]HERMES_OPENAI_API_KEY not set. Skipping vision analysis.[/red]")
+            return
+
+        from hermes.vision import BatchVisionAnalyzer
+
+        analyzer = BatchVisionAnalyzer(self.config, self.settings)
+        listings = self.store.get_all()
+
+        # Only analyze listings with images
+        with_images = [l for l in listings if l.images]
+        console.print(f"  Listings with images: {len(with_images)}")
+
+        if not with_images:
+            console.print("  [yellow]No listings have images to analyze.[/yellow]")
+            return
+
+        analyzer.analyze_batch(with_images, max_per_run=top_n)
+        self.store.save()
+
+        console.print(f"  [green]Vision analysis complete. Cost: ${analyzer.total_cost:.2f}[/green]")
+
+    def report_weekly(self, notify: bool = False):
         """Generate weekly update report."""
         one_week_ago = datetime.now() - timedelta(days=7)
         all_listings = self.store.get_all()
         new_listings = self.store.get_new_since(one_week_ago)
         self.reporter.weekly_update(all_listings, new_listings)
 
-    def report_monthly(self):
+        # Send via Telegram
+        if notify and self._telegram_enabled:
+            from hermes.telegram import send_weekly_digest_sync
+
+            price_drops = self.store.get_price_drops()
+            passed, _ = self.filter_engine.filter_batch(all_listings, strict=False)
+            ranked = self.scoring_engine.rank_listings(passed)
+
+            threshold = self.config.alerts.bargain_max_price_eur
+            bargain_models = [m.lower() for m in self.config.alerts.bargain_models]
+            bargains = [
+                l for l in all_listings
+                if l.price_eur
+                and any(bm in f"{l.make} {l.model}".lower() for bm in bargain_models)
+                and l.price_eur <= threshold
+            ]
+
+            send_weekly_digest_sync(
+                total=len(all_listings),
+                new_count=len(new_listings),
+                price_drops=len(price_drops),
+                top_listings=ranked[:5],
+                bargains=bargains,
+                settings=self.settings,
+            )
+            console.print("  [green]Weekly digest sent via Telegram[/green]")
+
+    def report_monthly(self, notify: bool = False):
         """Generate monthly summary."""
         all_listings = self.store.get_all()
         self.reporter.monthly_summary(all_listings)
+
+        if notify and self._telegram_enabled:
+            # For monthly, reuse weekly digest format with full month data
+            from hermes.telegram import send_weekly_digest_sync
+
+            one_month_ago = datetime.now() - timedelta(days=30)
+            new_listings = self.store.get_new_since(one_month_ago)
+            price_drops = self.store.get_price_drops()
+            passed, _ = self.filter_engine.filter_batch(all_listings, strict=False)
+            ranked = self.scoring_engine.rank_listings(passed)
+
+            send_weekly_digest_sync(
+                total=len(all_listings),
+                new_count=len(new_listings),
+                price_drops=len(price_drops),
+                top_listings=ranked[:5],
+                bargains=[],
+                settings=self.settings,
+            )
+            console.print("  [green]Monthly summary sent via Telegram[/green]")
 
     def check_bargains(self):
         """Check for exceptional bargains requiring immediate notification."""
@@ -156,6 +286,11 @@ class HermesAgent:
             if is_target_model and listing.price_eur <= threshold:
                 self.reporter.bargain_alert(listing)
 
+                # Send Telegram alert
+                if self._telegram_enabled:
+                    from hermes.telegram import send_bargain_alert_sync
+                    send_bargain_alert_sync(listing, self.settings)
+
     def shortlist(self, top_n: int = 10):
         """Generate top-N shortlist with analysis."""
         from hermes.models import ShortlistEntry
@@ -165,12 +300,9 @@ class HermesAgent:
 
         for i, listing in enumerate(ranked[:top_n], 1):
             price_assessment = self.scoring_engine.get_price_assessment(listing)
-
-            # Determine pros/cons
             pros = self._get_pros(listing)
             cons = self._get_cons(listing)
 
-            # Recommended action
             if listing.overall_score and listing.overall_score >= 75:
                 action = "inquire"
             elif listing.overall_score and listing.overall_score >= 60:
@@ -196,6 +328,16 @@ class HermesAgent:
         self.reporter.shortlist(entries)
         return entries
 
+    def _notify_new_listing(self, listing: YachtListing):
+        """Send Telegram notification for interesting new listings."""
+        if not self._telegram_enabled:
+            return
+
+        # Only notify for high-scoring or bargain listings
+        if listing.overall_score and listing.overall_score >= 65:
+            from hermes.telegram import send_bargain_alert_sync
+            send_bargain_alert_sync(listing, self.settings)
+
     def _get_pros(self, listing: YachtListing) -> list[str]:
         """Generate list of pros for a listing."""
         pros = []
@@ -216,7 +358,6 @@ class HermesAgent:
         if listing.price_eur and listing.price_eur <= self.config.budget.purchase_ideal_eur:
             pros.append("Under ideal budget")
 
-        # Model-specific pros
         model = f"{listing.make} {listing.model}".lower()
         if "bali" in model:
             pros.append("Modern design, great indoor-outdoor flow")
@@ -259,6 +400,19 @@ class HermesAgent:
         new_this_week = self.store.get_new_since(one_week)
         console.print(f"  New this week: {len(new_this_week)}")
 
+        # Show config status
+        console.print(f"\n[bold]Configuration:[/bold]")
+        console.print(f"  Telegram: {'[green]configured[/green]' if self._telegram_enabled else '[yellow]not configured[/yellow]'}")
+        console.print(f"  OpenAI Vision: {'[green]configured[/green]' if self.settings.openai_api_key else '[yellow]not configured[/yellow]'}")
+
+        try:
+            import playwright
+            console.print(f"  Playwright: [green]installed[/green]")
+        except ImportError:
+            console.print(f"  Playwright: [yellow]not installed[/yellow] (pip install playwright)")
+
+        console.print(f"  Budget: €{self.config.budget.purchase_min_eur:,.0f} - €{self.config.budget.purchase_max_eur:,.0f}")
+        console.print(f"  Bargain threshold: €{self.config.budget.bargain_alert_threshold_eur:,.0f}")
 
 
 def main():
@@ -284,13 +438,28 @@ def main():
         choices=["yachtworld", "boat24", "multihull"],
         help="Specific sources to scan",
     )
+    scan_parser.add_argument(
+        "--browser",
+        action="store_true",
+        help="Use Playwright browser automation (bypasses anti-bot)",
+    )
 
     # Score command
     subparsers.add_parser("score", help="Filter and score all tracked listings")
 
+    # Vision command
+    vision_parser = subparsers.add_parser("vision", help="Run AI vision analysis on listing images")
+    vision_parser.add_argument(
+        "-n", "--top", type=int, default=20, help="Max listings to analyze"
+    )
+
     # Report commands
-    subparsers.add_parser("weekly", help="Generate weekly market update")
-    subparsers.add_parser("monthly", help="Generate monthly market summary")
+    weekly_parser = subparsers.add_parser("weekly", help="Generate weekly market update")
+    weekly_parser.add_argument("--notify", action="store_true", help="Send via Telegram")
+
+    monthly_parser = subparsers.add_parser("monthly", help="Generate monthly market summary")
+    monthly_parser.add_argument("--notify", action="store_true", help="Send via Telegram")
+
     subparsers.add_parser("bargains", help="Check for exceptional bargains")
 
     # Shortlist command
@@ -312,6 +481,14 @@ def main():
         default=6,
         help="Scan interval in hours (default: 6)",
     )
+    run_parser.add_argument(
+        "--browser",
+        action="store_true",
+        help="Use Playwright browser for scraping",
+    )
+
+    # Telegram bot command
+    subparsers.add_parser("telegram", help="Start Telegram bot (interactive mode)")
 
     args = parser.parse_args()
     setup_logging(args.verbose)
@@ -324,36 +501,60 @@ def main():
     agent = HermesAgent(config_path=args.config)
 
     if args.command == "scan":
-        agent.scan(sources=args.source)
+        agent.scan(sources=args.source, use_browser=args.browser)
     elif args.command == "score":
         agent.filter_and_score()
+    elif args.command == "vision":
+        agent.analyze_images(top_n=args.top)
     elif args.command == "weekly":
-        agent.report_weekly()
+        agent.report_weekly(notify=args.notify)
     elif args.command == "monthly":
-        agent.report_monthly()
+        agent.report_monthly(notify=args.notify)
     elif args.command == "bargains":
         agent.check_bargains()
     elif args.command == "shortlist":
         agent.shortlist(top_n=args.top)
     elif args.command == "status":
         agent.status()
+    elif args.command == "telegram":
+        run_telegram_bot(agent)
     elif args.command == "run":
-        run_continuous(agent, interval_hours=args.interval)
+        run_continuous(agent, interval_hours=args.interval, use_browser=args.browser)
 
 
-def run_continuous(agent: HermesAgent, interval_hours: int = 6):
-    """Run continuous market monitoring."""
+def run_telegram_bot(agent: HermesAgent):
+    """Start the Telegram bot in interactive mode."""
+    from hermes.telegram import run_telegram_bot as _run_bot
+
+    if not agent._telegram_enabled:
+        console.print(
+            "[red]Telegram not configured.[/red]\n"
+            "Set HERMES_TELEGRAM_BOT_TOKEN and HERMES_TELEGRAM_CHAT_ID in .env"
+        )
+        sys.exit(1)
+
+    console.print("\n[bold]Starting Telegram bot...[/bold]")
+    console.print(f"  Chat ID: {agent.settings.telegram_chat_id}")
+    console.print("  Press Ctrl+C to stop.\n")
+
+    _run_bot(config=agent.config, settings=agent.settings)
+
+
+def run_continuous(agent: HermesAgent, interval_hours: int = 6, use_browser: bool = False):
+    """Run continuous market monitoring with Telegram notifications."""
     import schedule
     import time
 
     console.print(
         f"\n[bold]Starting continuous monitoring[/bold] "
         f"(every {interval_hours}h)\n"
+        f"  Browser mode: {'enabled' if use_browser else 'disabled'}\n"
+        f"  Telegram: {'enabled' if agent._telegram_enabled else 'disabled'}\n"
         f"Press Ctrl+C to stop.\n"
     )
 
     def scan_job():
-        agent.scan()
+        agent.scan(use_browser=use_browser)
         agent.filter_and_score()
         agent.check_bargains()
 
@@ -363,11 +564,11 @@ def run_continuous(agent: HermesAgent, interval_hours: int = 6):
     # Schedule periodic scans
     schedule.every(interval_hours).hours.do(scan_job)
 
-    # Weekly report on Mondays
-    schedule.every().monday.at("09:00").do(agent.report_weekly)
+    # Weekly report on Mondays (with Telegram notification)
+    schedule.every().monday.at("09:00").do(lambda: agent.report_weekly(notify=True))
 
     # Monthly report on 1st
-    schedule.every(30).days.do(agent.report_monthly)
+    schedule.every(30).days.do(lambda: agent.report_monthly(notify=True))
 
     try:
         while True:
