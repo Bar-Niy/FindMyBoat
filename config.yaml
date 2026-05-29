@@ -1,0 +1,95 @@
+# Hermes - FindMyBoat Agent Configuration
+# Yacht Specification: Family Cruiser with Remote-Work Focus
+
+hard_criteria:
+  max_age_years: 25
+  min_build_year: 2000
+  allowed_hull_materials: ["grp", "aluminium"]
+  min_engines: 2
+  allowed_engine_types: ["diesel", "electric", "diesel_electric"]
+  min_cabins: 3
+  min_solar_watts: 1000
+  min_battery_ah: 400
+  preferred_battery_type: "lithium"
+  min_inverter_watts: 2000
+  requires_starlink_or_ready: true
+  requires_watermaker: true
+  min_watermaker_lph: 15.0
+  requires_liferaft: true
+  requires_epirb: true
+  requires_ais_transceiver: true
+
+soft_criteria:
+  min_sa_d_ratio: 16.0
+  sailing_performance_weight: 0.20
+  offshore_proven_weight: 0.15
+  rig_weight: 0.10
+  drivetrain_weight: 0.05
+  ac_weight: 0.05
+  washing_machine_weight: 0.03
+  generator_weight: 0.02
+  price_weight: 0.20
+  wife_factor_weight: 0.20
+  preferred_rig_types: ["sloop", "cutter"]
+  preferred_drivetrains: ["saildrive", "shaft"]
+
+wife_factor:
+  likes:
+    - "bright"
+    - "airy"
+    - "open"
+    - "large windows"
+    - "natural light"
+    - "integrated cockpit-saloon"
+    - "indoor-outdoor flow"
+    - "modern"
+    - "minimalist"
+    - "scandinavian"
+    - "white"
+    - "grey"
+    - "light blue"
+    - "light wood"
+    - "spacious"
+  dislikes:
+    - "dark"
+    - "enclosed"
+    - "small portholes"
+    - "compartmentalized"
+    - "separated spaces"
+    - "marine look"
+    - "80s"
+    - "90s"
+    - "dark wood"
+    - "beige"
+    - "green"
+    - "dark brown"
+    - "cherry wood"
+    - "gold fittings"
+    - "kitschy"
+    - "retiree interior"
+    - "overloaded"
+    - "too much decor"
+
+budget:
+  purchase_min_eur: 100000
+  purchase_max_eur: 250000
+  purchase_ideal_eur: 220000
+  ancillary_costs_eur: 15000
+  cruising_budget_year1_eur: 35000
+  repair_reserve_eur: 25000
+  total_available_eur: 400000
+  min_etf_remainder_eur: 150000
+  bargain_alert_threshold_eur: 180000
+
+alerts:
+  weekly_update: true
+  monthly_summary: true
+  bargain_alert: true
+  bargain_models: ["Bali 4.0", "Bali 4.1", "Nautitech 40"]
+  bargain_max_price_eur: 180000
+
+# Search parameters
+max_length_m: 15.0
+min_length_m: 11.0
+hull_types: ["catamaran"]
+search_regions: ["mediterranean", "caribbean", "pacific", "atlantic"]
